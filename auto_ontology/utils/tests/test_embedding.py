@@ -266,6 +266,36 @@ def test_a_duplicated_index_is_an_error(endpoint) -> None:
         embed_texts(["a", "b"], _params(), "passage")
 
 
+def _without_index_zero(request: httpx.Request) -> httpx.Response:
+    """Gemini's OpenAI-compatible endpoint leaves out ``index`` when it is 0."""
+    body = _ok(request, reverse=True).json()
+    for item in body["data"]:
+        if item["index"] == 0:
+            del item["index"]
+    return httpx.Response(200, json=body)
+
+
+def test_an_omitted_index_zero_is_read_as_zero(endpoint) -> None:
+    endpoint(_without_index_zero)
+    texts = ["a", "bb", "ccc"]
+
+    assert embed_texts(texts, _params(), "passage") == [_vector(t) for t in texts]
+
+
+def test_two_omitted_indices_are_an_error(endpoint) -> None:
+    """Both would read as 0, so one row's vector would overwrite another's."""
+
+    def _two_missing(request: httpx.Request) -> httpx.Response:
+        body = _ok(request).json()
+        for item in body["data"][:2]:
+            del item["index"]
+        return httpx.Response(200, json=body)
+
+    endpoint(_two_missing)
+    with pytest.raises(RuntimeError, match="2 vector"):
+        embed_texts(["a", "b"], _params(), "passage")
+
+
 def test_blank_texts_are_not_sent(endpoint) -> None:
     seen = endpoint(_ok)
 
