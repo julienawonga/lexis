@@ -233,7 +233,10 @@ def embed_texts(
             extra_headers=None if params.api_key else _NO_AUTH,
             **request,
         )
-        returned = [item.index for item in response.data]
+        # Gemini's OpenAI-compatible endpoint omits ``index`` when it is 0 (a
+        # protobuf default), so the SDK reads it as None. Only 0 can be omitted
+        # that way; two omitted indices both read as 0 and fail the check below.
+        returned = [0 if item.index is None else item.index for item in response.data]
         if sorted(returned) != list(range(len(indices))):
             # Exactly one vector per input. A missing one would leave a row
             # unembedded, and a duplicate would overwrite another row's
@@ -242,7 +245,7 @@ def embed_texts(
                 f"Embedding endpoint returned {len(response.data)} vector(s) "
                 f"for {len(indices)} input(s)."
             )
-        for item in response.data:
+        for position, item in zip(returned, response.data, strict=True):
             width = len(item.embedding)
             if params.expected_dimensions and width != params.expected_dimensions:
                 raise RuntimeError(
@@ -251,7 +254,7 @@ def embed_texts(
                     "wide. Set EMBED_DIMENSIONS to the model's width (and "
                     "re-ingest), or pick a model that outputs that many."
                 )
-            vectors[indices[item.index]] = list(item.embedding)
+            vectors[indices[position]] = list(item.embedding)
 
     if len(batches) == 1:
         _embed_batch(batches[0])
