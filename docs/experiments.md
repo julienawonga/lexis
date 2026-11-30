@@ -1202,6 +1202,113 @@ held-out value cases (`chinook_values.json`) and the clarification flow (PRs #26
   formula is right.
 - **Status.** `FAKES`: nothing has been run against the gateway or the live stack.
 
+### E38 - LiveSQLBench with Gemini Flash-Lite: our baseline on a rebuilt stack (2026-11-29)
+
+- **Question.** What does `main` score on LiveSQLBench-Base-Lite after the model
+  gateway moved to Google AI Studio? This is arm A of the E39 comparison.
+- **Criteria, written first.** Preregistration kept outside the repository
+  (`HomeLab/lexis-evals/archive/react-vs-pipeline-preregistered-2026-11-29.md`,
+  SHA-256 `3bdc96b2...`), written before any question ran. E38 is descriptive,
+  with no gate.
+- **Setup.** The stack was rebuilt from scratch the same day: the owner had reset
+  Docker, and no dump existed. Images were built from a clean worktree at
+  e2588ea2 plus the #123 embedding fix, which is the tree of `main` 79e04cc5.
+  Every chat role ran on `gemini-3.1-flash-lite`, and embeddings on
+  `gemini-embedding-001` at 768 dimensions, through Google AI Studio's
+  OpenAI-compatible endpoint.
+  - The 18 databases came from the benchmark's published Docker image
+    (`shawnxxh/bird-interact-postgresql`, PostgreSQL 14). They counted 18
+    databases, 175 tables and 2,286 columns, the benchmark's published figures.
+  - The databases were registered through the API, ingested, and compiled per
+    database with `python -m auto_ontology.semantic`. Compilation made 620 chat
+    calls in about 15 minutes, and 2,178 of 2,178 semantic rows were indexed.
+    No Terms were imported from the 2026-11-12 exports.
+  - The run covered the 180 tasks of `cases-oracle`, with each task's knowledge
+    entries sent as `evidence`. It used one run per question, 4 workers, and one
+    run per database with `--target-db`. The frozen hashes were 18/18 before and
+    after.
+- **Result.** Official **66/180 (36.7%)**: simple 27/42, moderate 28/89,
+  challenging 11/49. Clean mode gave 35.6%. No run met the replay rule (no SQL in
+  under 5 s). The same five gold queries as in E09 are unusable. The run took
+  26 minutes.
+- **Detours (kept on purpose).**
+  1. Every embedding batch failed at first, because Gemini omits `index` 0.
+     #123 fixed this.
+  2. Registering 18 connections in a fast loop raced the connector cache:
+     ingestion hit `PoolClosed` on 13 databases. A restart of the ingestion
+     service re-ingested all 18 cleanly. The race itself is not fixed.
+  3. A first smoke run sent all 10 `solar` questions instead of one, because
+     `--only` got an empty id. It is not part of the result.
+- **Conclusion.** This is a reference point for this model, not a regression
+  or gain against E09/E13/E16. The model and the gateway both changed, so the
+  numbers are not comparable.
+- **Where.** Reports and scores are in the maintainer's
+  `livesqlbench/reports-gemini/E38-baseline/`. The dumps are in
+  `HomeLab/lexis-backups/`.
+
+### E39 - NVIDIA's ReAct agent against our pipeline, same model: INCONCLUSIVE (2026-11-30)
+
+- **Question.** Does the ReAct text-to-SQL agent upstream (NVIDIA/auto-ontology
+  67251317, 2026-11-29) answer LiveSQLBench more accurately than our pipeline
+  (E38) with the same model, questions and scorer? The upstream README claims
+  first place on BIRD-Interact and BEAVER, not on LiveSQLBench. The question
+  decides whether porting the agent is worth it.
+- **Criteria, written first.** These are in the same preregistration file as
+  E38. **ACCEPT** needed ReAct minus ours of at least +9 tasks *and* an exact
+  McNemar p < 0.05. **REJECT** applied if the difference was 0 or less.
+  Anything else was **INCONCLUSIVE**, with no re-run to chase significance.
+  Amendment 1 (SHA-256 `a976a69e...`) was written before the NVIDIA arm ran a
+  question, and covers the transport patch below.
+- **Setup.** Upstream ran in its own Compose project, with its own Postgres,
+  images and ports. Nothing was shared with our stack except the read-only
+  benchmark databases. It used the same model settings and the same 180 cases,
+  hashes 18/18 before and after. Our harness (`dev_tools/evals`) ran against
+  its API with `--allow-empty-index`, because upstream's status route does not
+  report index coverage. Upstream compiled its own ontology with its own code.
+  - **Transport patch, NVIDIA arm only.** The patch was a local commit, never
+    pushed, to one file, `auto_ontology/utils/embedding.py`. It stopped sending
+    `input_type`, `truncate` and `modality`, which Gemini rejects with 400. It
+    requested `dimensions=2048`, the width of upstream's store, where Gemini
+    would otherwise return 3072. It also read a missing `index` as 0. Nothing
+    in the agent, prompts, retrieval, compilation or SQL checks was touched.
+    The two arms therefore embed at different widths, 2048 and 768.
+  - **Detours.**
+    1. With both stacks up, `lsb-postgres` ran out of connections ("too many
+       clients"), as in E10. Our backend was stopped, `max_connections` raised
+       to 300, and the compilation re-run.
+    2. Upstream's catalog lost every column of `mental` after its startup
+       re-ingest, and a re-ingest reported success but wrote none. Deleting the
+       database's ingest also deleted its connection. It was re-registered,
+       re-ingested with 107 columns and recompiled before any question ran.
+- **Result.**
+
+  | | Ours (E38) | NVIDIA ReAct |
+  |---|---|---|
+  | Official, 180 tasks | 66 (36.7%) | 67 (37.2%) |
+  | Clean | 35.6% | 37.2% |
+  | Simple / moderate / challenging | 64.3 / 31.5 / 22.4% | 59.5 / 30.3 / 30.6% |
+  | Wall time, 180 tasks, 4 workers | 26 min | 17 min (not the same conditions) |
+
+  Paired official: both passed 49, only ours 17, only ReAct 18, neither 96.
+  Exact McNemar p = 1.0 (clean: 15 against 18, p = 0.73). No replay was needed
+  on either side.
+- **Verdict.** **INCONCLUSIVE** (+1 task, p = 1.0). There is no evidence that
+  the agent beats our pipeline with this model, so porting it is not justified
+  by this measurement.
+- **What it suggests (not measured).** The two engines fail on different
+  questions: together they solve 84/180 (46.7%). The ReAct agent does better on
+  challenging tasks (+4) and worse on simple ones (-2). This points at studying
+  the 35 discordant questions in both directions before borrowing anything.
+- **Limits.** One run per question (E13: about 4 points of spread). One small
+  model. Upstream's chat client warns that `gemini-3.1-flash-lite` "is not known
+  to support structured output". Upstream's chat calls per question were not
+  counted, because its client does not log through httpx. LiveSQLBench is not
+  strictly held-out for either project.
+- **Where.** Reports, `paired-official.txt` and `paired-clean.txt` are in the
+  maintainer's `livesqlbench/reports-gemini/E39-nvidia-react/`. The
+  preregistration and amendment are in `HomeLab/lexis-evals/archive/`, and the
+  upstream dump is in `HomeLab/lexis-backups/`.
+
 ## 4. Summary of all measurements
 
 | ID | Date | Set | Engine or arm | Result | Kind | Tag |
@@ -1231,6 +1338,8 @@ held-out value cases (`chinook_values.json`) and the clarification flow (PRs #26
 | E26 | 11-15 | Chinook values 14x3 | `main` | 100.0% | held-out | REAL-E2E |
 | E26 | 11-15 | Chinook values 14x3 | `main` plus #58 | 97.6% (1 regressed); `REJECT` | held-out | REAL-E2E |
 | E26 | 11-15 | Chinook 20x3 | `main` and `main` plus #58 | 98.3% and 98.3% (1 improved, 1 regressed) | held-out | REAL-E2E |
+| E38 | 11-29 | LSB 180x1, evidence, Gemini Flash-Lite | `main` 79e04cc5 | 66/180 (36.7%) | LSB, new model | REAL-E2E |
+| E39 | 11-30 | LSB 180x1, evidence, Gemini Flash-Lite | NVIDIA ReAct 67251317 (transport patch) | 67/180 (37.2%); vs E38 p = 1.0; INCONCLUSIVE | LSB, new model | REAL-E2E |
 
 Engineering findings without a score: E02 (empty index), E04 (FK extraction), E05
 (value probes and privacy incident), E06 (VIP term), E07 (learned test question),
